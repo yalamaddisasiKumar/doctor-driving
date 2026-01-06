@@ -1,0 +1,437 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Dr. Driving Prototype</title>
+    <style>
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #2c2c2c;
+            touch-action: none;
+            font-family: sans-serif;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+        canvas {
+            display: block;
+        }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pixi.js/7.3.2/pixi.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.19.0/matter.min.js"></script>
+</head>
+<body>
+<script>
+    // --- Constants & Config ---
+    const CAR_WIDTH = 26;
+    const CAR_HEIGHT = 52;
+    // Physics tuning for "Heavy" feel
+    const CAR_DENSITY = 0.004;
+    const ACCELERATION_FORCE = 0.0025;
+    const BRAKING_FORCE = 0.0015;
+    const REVERSE_FORCE = 0.001;
+    const MAX_STEER_ANGLE = Math.PI / 5;
+    const STEER_SPEED = 0.08;
+
+    // Drifting / Grip Constants
+    const LATERAL_FRICTION = 6.0;
+    const DRIFT_THRESHOLD = 3.5;
+    const DRIFT_REDUCTION = 0.3;
+
+    // --- Global Variables ---
+    let app, engine, world, runner;
+    let car;
+    let inputController;
+
+    // --- Setup ---
+    window.onload = function() {
+        initGame();
+    };
+
+    function initGame() {
+        // 1. Pixi Setup
+        app = new PIXI.Application({
+            resizeTo: window,
+            backgroundColor: 0x333533,
+            antialias: true,
+            resolution: window.devicePixelRatio || 1,
+            autoDensity: true
+        });
+        document.body.appendChild(app.view);
+
+        // 2. Matter Setup
+        engine = Matter.Engine.create();
+        world = engine.world;
+        world.gravity.y = 0;
+
+        runner = Matter.Runner.create();
+        Matter.Runner.run(runner, engine);
+
+        // 3. Inputs
+        inputController = new InputController(app);
+
+        // 4. Create World
+        createLevel(); // Adds to app.stage
+
+        inputController.initControls(); // Wraps app.stage content into gameWorld
+
+        car = new Car(0, 0); // Start at center of world
+
+        // 5. Game Loop
+        app.ticker.add((delta) => {
+            if (!inputController) return;
+            inputController.update();
+            car.update();
+            updateCamera();
+        });
+
+        window.addEventListener('resize', onResize);
+    }
+
+    function onResize() {
+        app.renderer.resize(window.innerWidth, window.innerHeight);
+        if (inputController && inputController.resizeUI) {
+            inputController.resizeUI();
+        }
+    }
+
+    function createLevel() {
+        const thickness = 100;
+        const width = 2000;
+        const height = 2000;
+
+        const grid = new PIXI.Graphics();
+        grid.lineStyle(2, 0x444444);
+        for(let x = -width; x <= width; x+=100) {
+            grid.moveTo(x, -height);
+            grid.lineTo(x, height);
+        }
+        for(let y = -height; y <= height; y+=100) {
+            grid.moveTo(-width, y);
+            grid.lineTo(width, y);
+        }
+        app.stage.addChild(grid);
+
+        const walls = [
+            Matter.Bodies.rectangle(0, -height/2 - thickness/2, width + 2*thickness, thickness, { isStatic: true }),
+            Matter.Bodies.rectangle(0, height/2 + thickness/2, width + 2*thickness, thickness, { isStatic: true }),
+            Matter.Bodies.rectangle(-width/2 - thickness/2, 0, thickness, height, { isStatic: true }),
+            Matter.Bodies.rectangle(width/2 + thickness/2, 0, thickness, height, { isStatic: true }),
+        ];
+        Matter.World.add(world, walls);
+
+        const wallGfx = new PIXI.Graphics();
+        wallGfx.beginFill(0x888888);
+        wallGfx.drawRect(-width/2, -height/2 - thickness, width, thickness);
+        wallGfx.drawRect(-width/2, height/2, width, thickness);
+        wallGfx.drawRect(-width/2 - thickness, -height/2, thickness, height);
+        wallGfx.drawRect(width/2, -height/2, thickness, height);
+        wallGfx.endFill();
+        app.stage.addChild(wallGfx);
+    }
+
+    function updateCamera() {
+        if (!inputController || !inputController.gameWorld) return;
+
+        const stage = inputController.gameWorld;
+
+        stage.position.x = app.screen.width / 2;
+        stage.position.y = app.screen.height / 2;
+
+        if (!stage.targetPivot) stage.targetPivot = { x: car.body.position.x, y: car.body.position.y };
+
+        const k = 0.05; // Smoothing
+        stage.targetPivot.x += (car.body.position.x - stage.targetPivot.x) * k;
+        stage.targetPivot.y += (car.body.position.y - stage.targetPivot.y) * k;
+
+        stage.pivot.copyFrom(stage.targetPivot);
+
+        const targetRotation = -car.body.angle;
+        let diff = targetRotation - stage.rotation;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        stage.rotation += diff * 0.05;
+    }
+
+
+    class InputController {
+        constructor(app) {
+            this.app = app;
+            this.steerInput = 0;
+            this.throttleInput = 0;
+            this.brakeInput = 0;
+            this.uiContainer = new PIXI.Container();
+            this.keyLeft = false;
+            this.keyRight = false;
+        }
+
+        setupUIStructure() {
+            const oldChildren = this.app.stage.removeChildren();
+            this.gameWorld = new PIXI.Container();
+            this.gameWorld.addChild(...oldChildren);
+            this.app.stage.addChild(this.gameWorld);
+            this.app.stage.addChild(this.uiContainer);
+        }
+
+        initControls() {
+            this.setupUIStructure();
+            this.createSteeringWheel();
+            this.createPedals();
+            this.setupKeyboard();
+            this.resizeUI();
+        }
+
+        createSteeringWheel() {
+            this.wheelRadius = 60;
+            this.wheel = new PIXI.Graphics();
+            this.wheel.lineStyle(4, 0xFFFFFF);
+            this.wheel.beginFill(0x000000, 0.5);
+            this.wheel.drawCircle(0, 0, this.wheelRadius);
+            this.wheel.moveTo(0, -this.wheelRadius);
+            this.wheel.lineTo(0, this.wheelRadius);
+            this.wheel.moveTo(-this.wheelRadius, 0);
+            this.wheel.lineTo(this.wheelRadius, 0);
+            this.wheel.endFill();
+
+            this.wheelKnob = new PIXI.Graphics();
+            this.wheelKnob.beginFill(0xFF0000);
+            this.wheelKnob.drawCircle(0, -this.wheelRadius + 10, 10);
+            this.wheelKnob.endFill();
+            this.wheel.addChild(this.wheelKnob);
+
+            this.wheel.interactive = true;
+            this.wheel.buttonMode = true;
+
+            this.wheelDragging = false;
+            this.wheelStartAngle = 0;
+            this.currentWheelAngle = 0;
+
+            this.wheel.on('pointerdown', (e) => {
+                this.wheelDragging = true;
+                const pos = e.data.getLocalPosition(this.wheel);
+                this.wheelStartAngle = Math.atan2(pos.y, pos.x) - this.currentWheelAngle;
+            });
+
+            this.app.stage.interactive = true;
+            this.app.stage.on('pointermove', (e) => {
+                if (this.wheelDragging && this.wheel && this.wheel.parent) {
+                    const pos = e.data.getLocalPosition(this.wheel.parent);
+                    const dx = pos.x - this.wheel.x;
+                    const dy = pos.y - this.wheel.y;
+                    const angle = Math.atan2(dy, dx);
+
+                    let steerAngle = angle + Math.PI/2;
+                    if (steerAngle > Math.PI) steerAngle -= 2*Math.PI;
+                    if (steerAngle < -Math.PI) steerAngle += 2*Math.PI;
+
+                    const MAX_UI_ROTATION = 2.5;
+                    if (steerAngle > MAX_UI_ROTATION) steerAngle = MAX_UI_ROTATION;
+                    if (steerAngle < -MAX_UI_ROTATION) steerAngle = -MAX_UI_ROTATION;
+
+                    this.currentWheelAngle = steerAngle;
+                    this.wheel.rotation = this.currentWheelAngle;
+                    this.steerInput = this.currentWheelAngle / MAX_UI_ROTATION;
+                }
+            });
+
+            this.app.stage.on('pointerup', () => { this.releaseWheel(); });
+            this.app.stage.on('pointerupoutside', () => { this.releaseWheel(); });
+
+            this.uiContainer.addChild(this.wheel);
+        }
+
+        releaseWheel() {
+            this.wheelDragging = false;
+        }
+
+        createPedals() {
+            this.gasPedal = new PIXI.Graphics();
+            this.gasPedal.beginFill(0x00FF00, 0.5);
+            this.gasPedal.drawRect(0, 0, 60, 100);
+            this.gasPedal.endFill();
+            this.gasPedal.interactive = true;
+            this.gasPedal.on('pointerdown', () => this.throttleInput = 1);
+            this.gasPedal.on('pointerup', () => this.throttleInput = 0);
+            this.gasPedal.on('pointerout', () => this.throttleInput = 0);
+
+            this.brakePedal = new PIXI.Graphics();
+            this.brakePedal.beginFill(0xFF0000, 0.5);
+            this.brakePedal.drawRect(0, 0, 50, 80);
+            this.brakePedal.endFill();
+            this.brakePedal.interactive = true;
+            this.brakePedal.on('pointerdown', () => this.brakeInput = 1);
+            this.brakePedal.on('pointerup', () => this.brakeInput = 0);
+            this.brakePedal.on('pointerout', () => this.brakeInput = 0);
+
+            this.uiContainer.addChild(this.gasPedal);
+            this.uiContainer.addChild(this.brakePedal);
+        }
+
+        setupKeyboard() {
+            window.addEventListener('keydown', (e) => {
+                if (e.key === 'ArrowUp' || e.key === 'w') this.throttleInput = 1;
+                if (e.key === 'ArrowDown' || e.key === 's') this.brakeInput = 1;
+                if (e.key === 'ArrowLeft' || e.key === 'a') this.keyLeft = true;
+                if (e.key === 'ArrowRight' || e.key === 'd') this.keyRight = true;
+            });
+            window.addEventListener('keyup', (e) => {
+                if (e.key === 'ArrowUp' || e.key === 'w') this.throttleInput = 0;
+                if (e.key === 'ArrowDown' || e.key === 's') this.brakeInput = 0;
+                if (e.key === 'ArrowLeft' || e.key === 'a') this.keyLeft = false;
+                if (e.key === 'ArrowRight' || e.key === 'd') this.keyRight = false;
+            });
+        }
+
+        update() {
+            if (!this.wheel) return;
+            if (!this.wheelDragging) {
+                this.currentWheelAngle = this.lerp(this.currentWheelAngle, 0, 0.1);
+                this.wheel.rotation = this.currentWheelAngle;
+                this.steerInput = this.currentWheelAngle / 2.5;
+            }
+
+            if (this.keyLeft) this.steerInput = -1;
+            if (this.keyRight) this.steerInput = 1;
+            if (this.keyLeft || this.keyRight) {
+                this.currentWheelAngle = this.steerInput * 2.5;
+                this.wheel.rotation = this.currentWheelAngle;
+            }
+        }
+
+        resizeUI() {
+            if (!this.wheel || !this.gasPedal) return;
+            const w = this.app.screen.width;
+            const h = this.app.screen.height;
+
+            this.wheel.position.set(100, h - 100);
+            this.gasPedal.position.set(w - 100, h - 150);
+            this.brakePedal.position.set(w - 180, h - 130);
+        }
+
+        lerp(start, end, amt) {
+            return (1 - amt) * start + amt * end;
+        }
+    }
+
+
+    class Car {
+        constructor(x, y) {
+            this.width = CAR_WIDTH;
+            this.height = CAR_HEIGHT;
+
+            this.body = Matter.Bodies.rectangle(x, y, this.width, this.height, {
+                frictionAir: 0.03,
+                friction: 0.1,
+                density: CAR_DENSITY,
+            });
+            Matter.World.add(world, this.body);
+
+            this.container = new PIXI.Container();
+
+            const gfx = new PIXI.Graphics();
+            gfx.beginFill(0x000000, 0.3);
+            gfx.drawRect(-this.width/2 + 4, -this.height/2 + 4, this.width, this.height);
+            gfx.endFill();
+
+            gfx.beginFill(0xFFCC00);
+            gfx.drawRoundedRect(-this.width/2, -this.height/2, this.width, this.height, 4);
+            gfx.endFill();
+
+            gfx.beginFill(0x111111);
+            gfx.drawRect(-this.width/2 + 2, -this.height/2 + 10, this.width-4, 12);
+            gfx.drawRect(-this.width/2 + 2, -this.height/2 + 35, this.width-4, 8);
+            gfx.endFill();
+
+            gfx.beginFill(0xFFFFFF);
+            gfx.drawRect(-this.width/2 + 2, -this.height/2, 6, 4);
+            gfx.drawRect(this.width/2 - 8, -this.height/2, 6, 4);
+            gfx.endFill();
+
+            gfx.beginFill(0xAA0000);
+            gfx.drawRect(-this.width/2 + 2, this.height/2 - 2, 6, 2);
+            gfx.drawRect(this.width/2 - 8, this.height/2 - 2, 6, 2);
+            gfx.endFill();
+
+            this.container.addChild(gfx);
+            inputController.gameWorld.addChild(this.container);
+
+            this.steeringAngle = 0;
+        }
+
+        update() {
+            this.container.position.copyFrom(this.body.position);
+            this.container.rotation = this.body.angle;
+            this.handlePhysics();
+        }
+
+        handlePhysics() {
+            const steerInput = inputController.steerInput;
+            const gas = inputController.throttleInput;
+            const brake = inputController.brakeInput;
+
+            const targetAngle = steerInput * MAX_STEER_ANGLE;
+            this.steeringAngle = this.lerp(this.steeringAngle, targetAngle, STEER_SPEED);
+
+            const angle = this.body.angle;
+            const wheelOffset = this.height / 2 - 2;
+            const pos = this.body.position;
+            const frontPos = Matter.Vector.add(pos, Matter.Vector.rotate({ x: 0, y: -wheelOffset }, angle));
+            const rearPos = Matter.Vector.add(pos, Matter.Vector.rotate({ x: 0, y: wheelOffset }, angle));
+
+            const getVelAt = (p) => {
+                const r = Matter.Vector.sub(p, pos);
+                const v = this.body.velocity;
+                const av = this.body.angularVelocity;
+                return { x: v.x - av * r.y, y: v.y + av * r.x };
+            };
+
+            const vFront = getVelAt(frontPos);
+            const vRear = getVelAt(rearPos);
+
+            const wheelAngle = angle + this.steeringAngle;
+            const fRightNorm = { x: Math.cos(wheelAngle), y: Math.sin(wheelAngle) };
+            const rRightNorm = { x: Math.cos(angle), y: Math.sin(angle) };
+
+            const fLatSpeed = Matter.Vector.dot(vFront, fRightNorm);
+            const rLatSpeed = Matter.Vector.dot(vRear, rRightNorm);
+
+            let fLatForce = -fLatSpeed * LATERAL_FRICTION;
+            let rLatForce = -rLatSpeed * LATERAL_FRICTION;
+
+            const gripLimit = this.body.mass * 0.2;
+            if (Math.abs(fLatForce) > gripLimit) {
+                fLatForce = Math.sign(fLatForce) * gripLimit * DRIFT_REDUCTION;
+            }
+            if (Math.abs(rLatForce) > gripLimit) {
+                rLatForce = Math.sign(rLatForce) * gripLimit * DRIFT_REDUCTION;
+            }
+
+            Matter.Body.applyForce(this.body, frontPos, Matter.Vector.mult(fRightNorm, fLatForce));
+            Matter.Body.applyForce(this.body, rearPos, Matter.Vector.mult(rRightNorm, rLatForce));
+
+            const forwardVec = { x: Math.sin(angle), y: -Math.cos(angle) };
+
+            if (gas > 0) {
+                Matter.Body.applyForce(this.body, pos, Matter.Vector.mult(forwardVec, gas * ACCELERATION_FORCE));
+            }
+            if (brake > 0) {
+                const speed = Matter.Vector.dot(this.body.velocity, forwardVec);
+                if (speed > 0.1) {
+                    Matter.Body.applyForce(this.body, pos, Matter.Vector.mult(forwardVec, -brake * BRAKING_FORCE));
+                } else {
+                    Matter.Body.applyForce(this.body, pos, Matter.Vector.mult(forwardVec, -brake * REVERSE_FORCE));
+                }
+            }
+        }
+
+        lerp(start, end, amt) {
+            return (1 - amt) * start + amt * end;
+        }
+    }
+</script>
+</body>
+</html>
