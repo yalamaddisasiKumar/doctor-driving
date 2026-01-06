@@ -1,0 +1,124 @@
+html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background-color: #333;
+    font-family: sans-serif;
+    user-select: none; /* Prevent text selection on drag */
+    -webkit-user-select: none;
+    touch-action: none; /* Prevent default touch actions like scroll */
+}
+
+#game-container {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 1;
+}
+
+#ui-layer {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 2;
+    pointer-events: none; /* Let clicks pass through to game if needed, but we'll re-enable for controls */
+}
+
+/* Landscape Enforcement */
+#rotate-message {
+    display: none;
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background: #000;
+    color: #fff;
+    z-index: 9999;
+    align-items: center;
+    justify-content: center;
+    font-size: 24px;
+    text-align: center;
+}
+
+/* UI Controls */
+#steering-container {
+    position: absolute;
+    bottom: 20px;
+    left: 50%; /* Start at center... */
+    transform: translateX(-50%); /* ...and shift back by half width to true center */
+    /* However, typically driving games have steering on left or right, but user asked for "bottom center" */
+    width: 150px;
+    height: 150px;
+    pointer-events: auto;
+}
+
+#steering-wheel {
+    width: 100%;
+    height: 100%;
+    background-color: rgba(255, 255, 255, 0.2);
+    border: 5px solid white;
+    border-radius: 50%;
+    box-sizing: border-box;
+    position: relative;
+    /* Visual marker for rotation */
+}
+
+#steering-wheel::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 50%;
+    width: 10px;
+    height: 50%; /* Top half spoke */
+    background-color: white;
+    transform: translateX(-50%);
+}
+
+#pedals-container {
+    position: absolute;
+    bottom: 20px;
+    right: 20px;
+    display: flex;
+    gap: 20px;
+    pointer-events: auto;
+}
+
+.pedal {
+    width: 80px;
+    height: 120px;
+    background: rgba(255, 255, 255, 0.5);
+    border: 2px solid white;
+    border-radius: 10px;
+    font-weight: bold;
+    color: white;
+    font-size: 16px;
+    cursor: pointer;
+}
+
+.pedal:active {
+    background: rgba(255, 255, 255, 0.8);
+}
+
+#btn-brake {
+    background-color: rgba(255, 0, 0, 0.4);
+}
+#btn-gas {
+    background-color: rgba(0, 255, 0, 0.4);
+}
+
+/* Media Query for Portrait Mode */
+@media screen and (orientation: portrait) {
+    #rotate-message {
+        display: flex;
+    }
+    #ui-layer {
+        display: none;
+    }
+}
